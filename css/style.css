@@ -539,8 +539,14 @@ body {
     padding: 9px 12px;
 }
 .recado-historico-item-topo { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 3px; }
+.recado-historico-item-meta { display: inline-flex; align-items: center; gap: 7px; flex-wrap: wrap; justify-content: flex-end; }
 .recado-historico-item-de { font-family: 'Jost', sans-serif; font-size: 0.72rem; font-weight: 700; color: var(--rosegold-dark); text-transform: uppercase; letter-spacing: 0.03em; }
 .recado-historico-item-data { font-size: 0.66rem; color: rgba(43,37,35,0.5); white-space: nowrap; }
+.recado-status { display: inline-flex; align-items: center; gap: 2px; font-family: 'Jost', sans-serif; font-size: 0.62rem; font-weight: 700; white-space: nowrap; }
+.recado-status-enviado { color: rgba(43,37,35,0.48); }
+.recado-status-entregue { color: #7a8e86; }
+.recado-status-lido { color: var(--rosegold-dark); }
+.recado-status-pendente { color: #a27c46; }
 .recado-historico-item-texto { font-size: 0.85rem; color: #2b2523; margin: 0; white-space: pre-wrap; line-height: 1.45; }
 .recado-historico-vazio { font-size: 0.8rem; color: rgba(43,37,35,0.5); text-align: center; padding: 14px 8px; font-style: italic; }
 

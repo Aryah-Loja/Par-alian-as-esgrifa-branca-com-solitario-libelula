@@ -207,6 +207,7 @@ async function montarGaleria() {
     }
 
     __galeriaCarregamentoCompleto = true;
+    await galeriaAbrirAncora();
 
     setTimeout(verificarSeGaleriaFicouVazia, 1200);
 
@@ -216,6 +217,23 @@ async function montarGaleria() {
     // Galeria, sem travar esta. Vídeos nunca revalidam sozinhos aqui, só
     // quando a pessoa aperta "Ver vídeos" de propósito.
     galeriaRevalidarEmSegundoPlano();
+}
+
+async function galeriaAbrirAncora() {
+    const alvo = /^#memoria-(\d+)$/.exec(location.hash);
+    if (!alvo) return;
+    const numero = Number(alvo[1]);
+    const manifesto = await galeriaCarregarManifesto();
+    const video = manifesto?.find(item => item.numero === numero)?.tipo === 'video';
+    if (video) {
+        if (!__galeriaVideosCarregamentoIniciado) await carregarVideosDaGaleria();
+        else mostrarSecaoVideos();
+    } else mostrarSecaoFotos();
+    const item = document.getElementById('memoria-' + numero);
+    if (!item) return;
+    item.classList.add('visivel');
+    item.scrollIntoView({ block: 'center' });
+    item.querySelector('.galeria-item-abrir')?.focus({ preventScroll: true });
 }
 
 /**
@@ -379,6 +397,7 @@ function adicionarItemNaGrade(numero, src, tipo, masonry, aoCarregar) {
 
     if (tipo === 'video') {
         const video = document.createElement('video');
+        video.poster = `assets/thumbs/galeria_${numero}.webp`;
         video.muted = true;
         video.loop = true;
         video.playsInline = true;
@@ -408,11 +427,9 @@ function adicionarItemNaGrade(numero, src, tipo, masonry, aoCarregar) {
 
         // Só define src/preload quando o item entra perto da área visível
         // (IntersectionObserver, mesmo mecanismo usado para revelar o item).
-        lazyCarregarVideo(item, () => {
-            video.preload = 'metadata';
-            video.src = `${src}#t=0.5`; // pede o frame de 0.5s como "capa" (evita quadro preto do início em alguns vídeos)
-            timeoutRevelacao = setTimeout(revelarUmaVez, 2500);
-        });
+        // A grade usa a capa leve; o vídeo completo só abre no lightbox.
+        revelarUmaVez();
+        if (window.POLONI_ECONOMIA_DADOS === false) lazyCarregarVideo(item, () => { video.src = src; video.preload = 'metadata'; });
 
         const iconePlay = document.createElement('div');
         iconePlay.className = 'galeria-video-play';
@@ -427,9 +444,12 @@ function adicionarItemNaGrade(numero, src, tipo, masonry, aoCarregar) {
         // decoding="async" evita travar a thread principal ao decodificar.
         img.loading = 'lazy';
         img.decoding = 'async';
-        img.src = src;
+        img.src = `assets/thumbs/galeria_${numero}.webp`;
+        img.dataset.original = src;
+        img.addEventListener('error', () => { if (img.dataset.original) { const original = img.dataset.original; delete img.dataset.original; img.src = original; } }, { once: true });
         img.onload = () => { __galeriaFotosCarregadas++; observarRevelacao(item); if (aoCarregar) aoCarregar(); };
         img.onerror = async () => {
+            if (img.dataset.original) { const original = img.dataset.original; delete img.dataset.original; img.src = original; return; }
             // Antes de desistir da foto (removendo o item da grade), tenta
             // recuperar o caso mais comum de "existe no servidor mas não
             // carrega": uma foto do iPhone que ficou em HEIC por dentro,
@@ -460,6 +480,9 @@ function adicionarItemNaGrade(numero, src, tipo, masonry, aoCarregar) {
 
     __galeriaItens.push({ src, legenda, tipo });
     item.dataset.ordem = indice; // usado só se a tela redimensionar e as colunas precisarem ser remontadas (ver resize em montarGaleria)
+    item.id = 'memoria-' + numero;
+    const abrir = document.createElement('button'); abrir.type = 'button'; abrir.className = 'galeria-item-abrir'; abrir.setAttribute('aria-label', 'Abrir ' + (legenda || `lembrança ${numero}`)); abrir.setAttribute('aria-haspopup', 'dialog'); item.append(abrir);
+    if (typeof botaoFavoritoMemoria === 'function') item.append(botaoFavoritoMemoria('galeria:' + numero));
     item.addEventListener('click', () => abrirLightbox(indice));
     masonry.appendChild(item);
 }
@@ -500,6 +523,8 @@ function montarItensYoutube(colunas) {
         const indice = __galeriaItens.length;
         __galeriaItens.push({ src: idYoutube, legenda, tipo: 'youtube' });
         item.dataset.ordem = indice;
+        item.dataset.youtube = idYoutube;
+        const abrir = document.createElement('button'); abrir.type = 'button'; abrir.className = 'galeria-item-abrir'; abrir.setAttribute('aria-label', 'Abrir ' + (legenda || 'vídeo do YouTube')); abrir.setAttribute('aria-haspopup', 'dialog'); item.append(abrir);
         item.addEventListener('click', () => abrirLightbox(indice));
         colunas[indice % colunas.length].appendChild(item);
     });
@@ -566,6 +591,8 @@ function observarRevelacao(item) {
 }
 
 let __galeriaIndiceAtual = 0;
+let __galeriaFocoAnterior = null;
+const __galeriaInertes = new Map();
 
 function abrirLightbox(indice) {
     const item = __galeriaItens[indice];
@@ -575,6 +602,11 @@ function abrirLightbox(indice) {
     const { src, legenda, tipo } = item;
 
     const overlay = document.getElementById('galeriaLightbox');
+    const jaAberto = overlay.classList.contains('aberto');
+    if (!jaAberto) {
+        __galeriaFocoAnterior = document.activeElement;
+        for (const elemento of document.body.children) if (elemento !== overlay && !['SCRIPT', 'STYLE'].includes(elemento.tagName)) { __galeriaInertes.set(elemento, elemento.inert); elemento.inert = true; }
+    }
     const img = document.getElementById('galeriaLightboxImg');
     const video = document.getElementById('galeriaLightboxVideo');
     const youtubeWrap = document.getElementById('galeriaLightboxYoutubeWrap');
@@ -589,7 +621,7 @@ function abrirLightbox(indice) {
     video.removeAttribute('src');
     video.load();
     youtube.src = '';
-    img.src = '';
+    img.removeAttribute('src');
 
     if (tipo === 'youtube') {
         youtubeWrap.classList.remove('d-none');
@@ -615,6 +647,8 @@ function abrirLightbox(indice) {
     atualizarBotoesNavegacaoLightbox();
     bloquearScrollFundo();
     overlay.classList.add('aberto');
+    overlay.setAttribute('aria-hidden', 'false');
+    if (!jaAberto) document.getElementById('galeriaLightboxClose').focus({ preventScroll: true });
 }
 
 function atualizarBotoesNavegacaoLightbox() {
@@ -654,12 +688,19 @@ function desbloquearScrollFundo() {
 }
 
 function fecharLightbox() {
-    document.getElementById('galeriaLightbox').classList.remove('aberto');
+    const overlay = document.getElementById('galeriaLightbox');
+    if (!overlay.classList.contains('aberto')) return;
+    overlay.classList.remove('aberto');
     const video = document.getElementById('galeriaLightboxVideo');
-    if (video) { video.pause(); }
+    if (video) { video.pause(); video.removeAttribute('src'); video.load(); }
+    document.getElementById('galeriaLightboxImg').removeAttribute('src');
     const youtube = document.getElementById('galeriaLightboxYoutube');
     if (youtube) { youtube.src = ''; } // para a reprodução do YouTube ao fechar
     desbloquearScrollFundo();
+    for (const [elemento, anterior] of __galeriaInertes) elemento.inert = anterior;
+    __galeriaInertes.clear();
+    if (__galeriaFocoAnterior?.isConnected) __galeriaFocoAnterior.focus({ preventScroll: true });
+    overlay.setAttribute('aria-hidden', 'true');
 }
 
 // Se a página for restaurada de um congelamento do navegador (bfcache) com
@@ -672,6 +713,7 @@ window.addEventListener('pageshow', (evento) => {
 });
 
 document.addEventListener('DOMContentLoaded', () => {
+    window.addEventListener('hashchange', () => galeriaAbrirAncora().catch(() => {}));
     try {
         iniciarBloqueioDesktop();
     } catch (e) {
@@ -696,6 +738,12 @@ document.addEventListener('DOMContentLoaded', () => {
         if (evt.key === 'Escape') fecharLightbox();
         if (evt.key === 'ArrowLeft') lightboxItemAnterior();
         if (evt.key === 'ArrowRight') lightboxProximoItem();
+        if (evt.key === 'Tab') {
+            const controles = [...overlay.querySelectorAll('button,a[href],video[controls],iframe')].filter(el => el.getClientRects().length && !el.disabled);
+            const primeiro = controles[0], ultimo = controles[controles.length - 1];
+            if (evt.shiftKey && document.activeElement === primeiro) { evt.preventDefault(); ultimo?.focus(); }
+            else if (!evt.shiftKey && document.activeElement === ultimo) { evt.preventDefault(); primeiro?.focus(); }
+        }
     });
 
     // Navegação por swipe (arrastar o dedo) — o gesto mais natural no celular.

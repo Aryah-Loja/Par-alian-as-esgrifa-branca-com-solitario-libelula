@@ -5,7 +5,7 @@ const vm = require('node:vm');
 require('fake-indexeddb/auto');
 global.Dexie = require('../vendor/dexie-4.4.5.min.js');
 global.JSZip = require('../vendor/jszip-3.10.1.min.js');
-global.location = { pathname: '/teste', search: '' };
+global.location = { pathname: '/teste', search: '', origin: 'https://fixture.invalid' };
 Object.defineProperty(global, 'navigator', { value: { userAgent: 'node-test', onLine: true }, configurable: true });
 global.NOME_DELA = 'Teste';
 global.NOME_DELE = 'Teste';
@@ -33,7 +33,7 @@ let falharEnvio = false;
 global.fetch = async (url, opcoes = {}) => {
     const objeto = new URL(url).pathname.replace(/^.*\/aurora-backups\//, '');
     const metodo = opcoes.method || 'GET';
-    chamadas.push({ objeto, metodo, bytes: opcoes.body instanceof Blob ? opcoes.body.size : 0 });
+    chamadas.push({ objeto, metodo, headers: opcoes.headers, bytes: opcoes.body instanceof Blob ? opcoes.body.size : 0 });
     if (metodo === 'POST') {
         if (falharEnvio && objeto.endsWith('.zip')) return new Response('{}', { status: 503 });
         if (remoto.has(objeto) && opcoes.headers['x-upsert'] === 'false') {
@@ -130,6 +130,31 @@ global.fetch = async (url, opcoes = {}) => {
     await assert.rejects(() => requisicaoNuvem('https://exemplo.invalid', {}, r => r, 10), /demorou demais/);
     global.fetch = fetchAnterior;
     console.log('OK  conexão travada é interrompida pelo prazo');
+    const lockLegado = await adquirirLockPublicacao(EXPERIENCE_ID);
+    await liberarLockPublicacao(lockLegado);
+    const deleteLegado = chamadas.findLast(x => x.metodo === 'DELETE' && x.objeto.endsWith('-publicacao.lock.json'));
+    assert(deleteLegado); assert.equal(deleteLegado.headers['X-Poloni-Lock'], undefined, 'Supabase não recebe cabeçalho exclusivo do servidor Cloudflare');
+    const lockServidor = await adquirirLockPublicacao(EXPERIENCE_ID);
+    window.POLONI_SERVIDOR = true;
+    await liberarLockPublicacao(lockServidor);
+    window.POLONI_SERVIDOR = false;
+    assert.equal(chamadas.findLast(x => x.metodo === 'DELETE').headers['X-Poloni-Lock'], lockServidor.token);
+    console.log('OK liberação da fila usa os cabeçalhos corretos em Supabase e Cloudflare');
+    // Confirmar manualmente um envio agendado não pode publicar duas vezes.
+    const publicarOriginal = executarPublicacaoComLock;
+    const bannerOriginal = mostrarBannerSync;
+    let publicacoes = 0;
+    executarPublicacaoComLock = async () => { publicacoes++; };
+    mostrarBannerSync = () => {};
+    window.__auroraSuprimirSyncDiagnostico = false;
+    try {
+        agendarEnvioNuvem(false);
+        await publicarComIndicadorVisivel();
+        await new Promise(resolve => setTimeout(resolve, 1300));
+        assert.equal(publicacoes, 1, 'a confirmação assume o envio pendente sem outra revisão automática');
+        assert.equal(await obterConfiguracao('aurora_sync_dirty'), '0');
+    } finally { executarPublicacaoComLock = publicarOriginal; mostrarBannerSync = bannerOriginal; window.__auroraSuprimirSyncDiagnostico = true; }
+    console.log('OK confirmação manual cancela o envio duplicado agendado');
     await db.delete();
 })().catch(async erro => {
     console.error(erro);

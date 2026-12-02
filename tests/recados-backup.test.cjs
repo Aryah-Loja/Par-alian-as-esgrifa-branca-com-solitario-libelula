@@ -1,0 +1,22 @@
+const assert = require('node:assert/strict');
+const vm = require('node:vm'), fs = require('node:fs');
+require('fake-indexeddb/auto');
+global.Dexie = require('../vendor/dexie-4.4.5.min.js'); global.JSZip = require('../vendor/jszip-3.10.1.min.js');
+global.NOME_DELA = 'Ana'; global.NOME_DELE = 'Gabriel'; global.obterOuCriarDataPrimeiroAcesso = async () => '2026-01-01';
+const values = new Map(); global.localStorage = { getItem: k => values.get(k) || null, setItem: (k, v) => values.set(k, String(v)), removeItem: k => values.delete(k) };
+global.gerarIdUnico = p => p + crypto.randomUUID();
+const banco = require('../js/db.js'); Object.assign(global, banco); const backup = require('../js/export.js');
+const context = { db: banco.db, salvarConfiguracao: banco.salvarConfiguracao, obterConfiguracao: banco.obterConfiguracao, localStorage, console, Date, Set, Map, Event, document: { addEventListener() {} }, window: { addEventListener() {} }, syncEstaConfigurado: () => false };
+vm.createContext(context); vm.runInContext(fs.readFileSync(require.resolve('../js/presenca.js'), 'utf8'), context);
+(async () => {
+ await banco.db.open(); await banco.db.configuracoes.clear(); await banco.db.media.clear();
+ const messages = Array.from({ length: 250 }, (_, i) => ({ id: 'fixture-' + i, de: 'ana', texto: 'Mensagem sintética ' + i, enviadoEm: new Date(2026, 0, 1, 0, i).toISOString() }));
+ const merged = context.recadosMesclarPreservando({ mensagens: messages }); assert.equal(merged.mensagens.length, 250);
+ await context.recadosGuardarNoBackup(merged);
+ const original = await banco.obterConfiguracao('aurora_recado_item:fixture-0'); assert(original);
+ const zip = await backup.gerarBackupZipBlob(); const checked = await backup.validarEPrepararBackupZip(await zip.arrayBuffer());
+ assert.equal(Object.keys(checked.manifest.configuracoes).filter(k => k.startsWith('aurora_recado_item:')).length, 250);
+ await banco.db.configuracoes.clear(); values.clear(); await backup.aplicarBackupDeZip(await zip.arrayBuffer());
+ const restored = await context.recadosLerDoBackup(); assert.equal(restored.mensagens.length, 250); assert.equal(JSON.stringify(restored.mensagens[0]), original);
+ console.log('OK 250 recados preservados no ZIP e restaurados sem depender do JSON remoto'); banco.db.close();
+})().catch(e => { console.error(e); banco.db.close(); process.exitCode = 1; });

@@ -1505,6 +1505,7 @@ function memoriasJaDesbloqueadasNestaSessao() {
  * digitada (ou já tiver sido desbloqueada nesta sessão/aba).
  */
 function solicitarSenhaMemorias() {
+    if (window.POLONI_SERVIDOR) return Promise.resolve();
     return new Promise((resolve) => {
         if (memoriasJaDesbloqueadasNestaSessao()) { resolve(); return; }
 
@@ -2818,6 +2819,7 @@ async function salvarNovoTextoMural() {
             setTimeout(() => { status.textContent = ''; }, 2500);
         }
         await renderizarMural();
+        window.dispatchEvent(new Event('poloni:acervo-alterado'));
     } catch (erro) {
         if (status) {
             status.textContent = erro.message || 'Não foi possível salvar. Seu texto continua no campo.';
@@ -2836,6 +2838,7 @@ async function excluirTextoMural(id) {
         if (!item) return;
         if (!await salvarMensagemMural({ ...item, excluidoEm: new Date().toISOString() })) throw new Error('Não foi possível guardar a exclusão neste aparelho.');
         await renderizarMural();
+        window.dispatchEvent(new Event('poloni:acervo-alterado'));
     } catch (erro) {
         const status = document.getElementById('muralStatus');
         if (status) { status.textContent = erro.message; status.className = 'save-status err'; }

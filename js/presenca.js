@@ -139,18 +139,45 @@ function recadoFoiEnviadoPorMim(id) {
 /* ------------------------- Nuvem: ler/gravar o arquivo de recados ------------------------- */
 
 function recadosCaminhoLeitura() {
-    return `${SUPABASE_URL}/storage/v1/object/public/${SUPABASE_BUCKET}/${RECADOS_ARQUIVO}?t=${Date.now()}`;
+    return `${baseNuvem()}/storage/v1/object/public/${SUPABASE_BUCKET}/${RECADOS_ARQUIVO}?t=${Date.now()}`;
 }
 function recadosCaminhoEscrita() {
-    return `${SUPABASE_URL}/storage/v1/object/${SUPABASE_BUCKET}/${RECADOS_ARQUIVO}`;
+    return `${baseNuvem()}/storage/v1/object/${SUPABASE_BUCKET}/${RECADOS_ARQUIVO}`;
 }
 
 // Só 404 significa "ainda não há histórico". Uma falha de rede nunca é
 // convertida em lista vazia, pois isso permitiria sobrescrever recados
 // existentes com um arquivo incompleto na tentativa seguinte.
+async function recadosGuardarNoBackup(dados, sinalizar = false) {
+    if (typeof db === 'undefined') return;
+    let mudou = false;
+    for (const item of dados?.mensagens || []) {
+        if (!item?.id) continue;
+        const chave = 'aurora_recado_item:' + item.id, valor = JSON.stringify(item);
+        if (await obterConfiguracao(chave) === valor) continue;
+        if (!await salvarConfiguracao(chave, valor, false, false)) throw new Error('O recado não pôde ser guardado neste aparelho.');
+        mudou = true;
+    }
+    if (mudou) {
+        if (sinalizar && typeof marcarAtualizacaoLocal === 'function') await marcarAtualizacaoLocal(false);
+        window.dispatchEvent?.(new Event('poloni:acervo-alterado'));
+    }
+}
+async function recadosLerDoBackup() {
+    if (typeof db === 'undefined') return { mensagens: [] };
+    const itens = await db.configuracoes.where('chave').startsWith('aurora_recado_item:').toArray();
+    return { mensagens: itens.map(item => { try { return JSON.parse(item.valor); } catch (_) { return null; } }).filter(Boolean) };
+}
+async function recadosPrepararBackup() {
+    const local = await recadosLerDoBackup();
+    try { await recadosGuardarNoBackup(recadosMesclarPreservando(local, recadosCache, await recadosBuscarDaNuvem())); }
+    catch (_) { await recadosGuardarNoBackup(recadosMesclarPreservando(local, recadosCache)); }
+}
 async function recadosBuscarDaNuvem() {
     if (!syncEstaConfigurado()) return { mensagens: [] };
     const resposta = await fetch(recadosCaminhoLeitura());
+    if (typeof verificarSessaoNuvem === 'function') verificarSessaoNuvem(resposta);
+    if (typeof conferirLimiteNuvem === 'function') await conferirLimiteNuvem(resposta);
     if (resposta.status === 404) return { mensagens: [] };
     if (!resposta.ok) throw new Error(`Falha ao ler recados (${resposta.status}).`);
     const dados = await resposta.json();
@@ -165,17 +192,23 @@ function recadosMesclarPreservando(...fontes) {
             if (!mensagem?.id) continue;
             const anterior = porId.get(mensagem.id);
             porId.set(mensagem.id, anterior
-                ? Object.assign({}, anterior, mensagem, { entregue: Boolean(anterior.entregue || mensagem.entregue) })
+                ? Object.assign({}, anterior, mensagem, {
+                    entregue: Boolean(anterior.entregue || mensagem.entregue),
+                    lido: Boolean(anterior.lido || mensagem.lido),
+                    entregueEm: anterior.entregueEm || mensagem.entregueEm || null,
+                    lidoEm: anterior.lidoEm || mensagem.lidoEm || null
+                })
                 : Object.assign({}, mensagem));
         }
     }
     const mensagens = Array.from(porId.values())
         .sort((a, b) => String(a.enviadoEm || '').localeCompare(String(b.enviadoEm || '')))
-        .slice(-RECADOS_LIMITE_HISTORICO);
+        ;
     return { mensagens, atualizadoEm: new Date().toISOString() };
 }
 
 async function recadosSalvarNaNuvem(dados) {
+    await recadosGuardarNoBackup(dados, true);
     if (!syncEstaConfigurado()) return false;
     const idsObrigatorios = new Set((dados?.mensagens || []).map(m => m.id).filter(Boolean));
     for (let tentativa = 0; tentativa < 2; tentativa++) {
@@ -192,6 +225,8 @@ async function recadosSalvarNaNuvem(dados) {
                 },
                 body: JSON.stringify(unido)
             });
+            if (typeof verificarSessaoNuvem === 'function') verificarSessaoNuvem(resposta);
+            if (typeof conferirLimiteNuvem === 'function') await conferirLimiteNuvem(resposta);
             if (!resposta.ok) throw new Error(`Falha ao gravar recados (${resposta.status}).`);
 
             // Confirma por releitura. Se outro aparelho gravou ao mesmo
@@ -200,6 +235,7 @@ async function recadosSalvarNaNuvem(dados) {
             const idsConfirmados = new Set(confirmado.mensagens.map(m => m.id));
             if ([...idsObrigatorios].every(id => idsConfirmados.has(id))) {
                 recadosCache = recadosMesclarPreservando(confirmado, unido);
+                await recadosGuardarNoBackup(recadosCache);
                 recadosCacheCarregado = true;
                 return true;
             }
@@ -218,9 +254,11 @@ async function recadosSalvarNaNuvem(dados) {
 async function recadosGarantirCacheCarregado() {
     if (recadosCacheCarregado) return recadosCache;
     try {
-        recadosCache = await recadosBuscarDaNuvem();
+        recadosCache = recadosMesclarPreservando(await recadosLerDoBackup(), await recadosBuscarDaNuvem());
+        await recadosGuardarNoBackup(recadosCache);
         recadosCacheCarregado = true;
     } catch (e) {
+        recadosCache = recadosMesclarPreservando(recadosCache, await recadosLerDoBackup());
         console.warn('Histórico de recados indisponível; mantendo o cache local sem gravar por cima da nuvem.', e);
         if (typeof registrarDiagnosticoSeguro === 'function') await registrarDiagnosticoSeguro('recados_ler', e);
     }
@@ -312,6 +350,22 @@ function fecharRecadoCompose() {
     desbloquearScrollFundoLembranca();
 }
 
+// Atualiza um estado de entrega/leitura sem substituir o histórico remoto.
+// O arquivo JSON continua sendo unido por id, então duas abas podem marcar
+// o mesmo recado ao mesmo tempo sem perder as outras mensagens.
+async function marcarRecadosComo(mensagens, campo) {
+    const ids = new Set((mensagens || []).map(m => m && m.id).filter(Boolean));
+    if (!ids.size) return;
+    await recadosGarantirCacheCarregado();
+    const agora = new Date().toISOString();
+    recadosCache.mensagens = (recadosCache.mensagens || []).map(m => {
+        if (!ids.has(m.id)) return m;
+        if (campo === 'entregue') return { ...m, entregue: true, entregueEm: m.entregueEm || agora };
+        return { ...m, lido: true, lidoEm: m.lidoEm || agora };
+    });
+    await recadosSalvarNaNuvem(recadosCache);
+}
+
 // Envia o recado: sempre grava no histórico da nuvem primeiro (é isso
 // que garante que ele nunca se perde, mesmo sem ninguém do outro lado
 // agora) e, se a outra pessoa estiver online neste instante, também
@@ -331,7 +385,9 @@ async function enviarRecadoAtual() {
         de: recadoPessoaEscolhida,
         texto,
         enviadoEm: new Date().toISOString(),
-        entregue: false
+        entregue: false,
+        lido: false,
+        enviado: false
     };
 
     // Este aparelho é quem está enviando — nunca deve ver este recado de
@@ -343,9 +399,12 @@ async function enviarRecadoAtual() {
     await recadosGarantirCacheCarregado();
     recadosCache.mensagens.push(mensagem);
     if (recadosCache.mensagens.length > RECADOS_LIMITE_HISTORICO) {
-        recadosCache.mensagens = recadosCache.mensagens.slice(-RECADOS_LIMITE_HISTORICO);
+        // O histórico completo é preservado e incluído no backup.
     }
     const salvouNaNuvem = await recadosSalvarNaNuvem(recadosCache);
+    mensagem.enviado = salvouNaNuvem;
+    const mensagemNoCache = (recadosCache.mensagens || []).find(m => m.id === mensagem.id);
+    if (mensagemNoCache) mensagemNoCache.enviado = salvouNaNuvem;
 
     // Broadcast: só faz sentido (e só existe canal) se os dois estiverem
     // online agora — entrega instantânea, além da nuvem.
@@ -401,6 +460,10 @@ function exibirRecadosRecebidos(lista) {
     overlay.classList.remove('d-none');
     overlay.scrollTop = 0;
     bloquearScrollFundoLembranca();
+
+    // O recado já ficou visível para a pessoa. A confirmação é enviada em
+    // segundo plano para que o remetente possa ver "Lido" no histórico.
+    marcarRecadosComo(mensagens, 'lido').catch(() => {});
 }
 
 // Compatibilidade: mantém o nome antigo usado pelo listener de broadcast.
@@ -429,7 +492,8 @@ async function verificarRecadosPendentes() {
         if (typeof registrarDiagnosticoSeguro === 'function') await registrarDiagnosticoSeguro('recados_pendentes', e);
         return;
     }
-    recadosCache = dados;
+    recadosCache = recadosMesclarPreservando(await recadosLerDoBackup(), dados);
+    await recadosGuardarNoBackup(recadosCache);
     recadosCacheCarregado = true;
 
     const pendentes = dados.mensagens.filter(m => !m.entregue && !recadoFoiEnviadoPorMim(m.id));
@@ -440,8 +504,11 @@ async function verificarRecadosPendentes() {
     // Marca como entregues e persiste — assim não aparecem de novo pra
     // mais ninguém (nem pra este aparelho, num recarregamento futuro).
     const idsPendentes = new Set(pendentes.map(m => m.id));
-    dados.mensagens = dados.mensagens.map(m => idsPendentes.has(m.id) ? { ...m, entregue: true } : m);
-    recadosCache = dados;
+    dados.mensagens = dados.mensagens.map(m => idsPendentes.has(m.id)
+        ? { ...m, entregue: true, entregueEm: m.entregueEm || new Date().toISOString() }
+        : m);
+    recadosCache = recadosMesclarPreservando(await recadosLerDoBackup(), dados);
+    await recadosGuardarNoBackup(recadosCache);
     await recadosSalvarNaNuvem(dados);
 }
 
@@ -457,7 +524,13 @@ async function renderizarHistoricoRecados() {
     const lista = document.getElementById('recadoHistoricoLista');
     if (!lista) return;
     const dados = await recadosGarantirCacheCarregado();
-    const mensagens = (dados.mensagens || []).slice().reverse();
+    // Releitura curta ao abrir o histórico para refletir imediatamente uma
+    // confirmação de entrega/leitura feita pelo outro aparelho.
+    try {
+        const fresco = await recadosBuscarDaNuvem();
+        recadosCache = recadosMesclarPreservando(fresco, dados);
+    } catch (_) { /* o histórico local continua disponível sem internet */ }
+    const mensagens = (recadosCache.mensagens || dados.mensagens || []).slice().reverse();
 
     if (!mensagens.length) {
         lista.innerHTML = `<p class="recado-historico-vazio">Nenhum recado trocado ainda — o primeiro fica guardado aqui.</p>`;
@@ -467,11 +540,18 @@ async function renderizarHistoricoRecados() {
     lista.innerHTML = mensagens.map((m) => {
         const nome = m.de === 'gabriel' ? NOME_DELE : NOME_DELA_APELIDO;
         const textoEscapado = escaparHtml(m.texto).replace(/\n/g, '<br>');
+        const status = m.lido
+            ? '<span class="recado-status recado-status-lido"><i class="bi bi-check2-all"></i> Lido</span>'
+            : m.entregue
+                ? '<span class="recado-status recado-status-entregue"><i class="bi bi-check2-all"></i> Entregue</span>'
+                : m.enviado === false
+                    ? '<span class="recado-status recado-status-pendente"><i class="bi bi-clock"></i> Pendente</span>'
+                    : '<span class="recado-status recado-status-enviado"><i class="bi bi-check2"></i> Enviado</span>';
         return `
             <div class="recado-historico-item">
                 <div class="recado-historico-item-topo">
                     <span class="recado-historico-item-de">${nome}</span>
-                    <span class="recado-historico-item-data">${formatarDataHoraRecado(m.enviadoEm)}</span>
+                    <span class="recado-historico-item-meta"><span class="recado-historico-item-data">${formatarDataHoraRecado(m.enviadoEm)}</span>${status}</span>
                 </div>
                 <p class="recado-historico-item-texto">${textoEscapado}</p>
             </div>
@@ -526,6 +606,24 @@ function iniciarRecadoUI() {
 }
 
 function iniciarPresenca() {
+    if (typeof window !== 'undefined' && window.POLONI_SERVIDOR) {
+        iniciarRecadoUI();
+        atualizarIndicadorPresenca(1);
+        recadosGarantirCacheCarregado();
+        const conferir = async () => {
+            if (document.visibilityState !== 'visible' || !estaEmNossaHistoria()) return;
+            try {
+                let id = localStorage.getItem('poloni_presenca_id');
+                if (!id) { id = crypto.randomUUID(); localStorage.setItem('poloni_presenca_id', id); }
+                const response = await fetch('/api/presenca', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }), signal: AbortSignal.timeout(10000) });
+                if (response.ok) atualizarIndicadorPresenca(Number((await response.json()).total) || 1);
+            } catch (_) { atualizarIndicadorPresenca(1); }
+            try { await verificarRecadosPendentes(); } catch (_) { /* Mantém o histórico local e tenta novamente. */ }
+        };
+        conferir();
+        if (!window.__poloniRecadosTimer) window.__poloniRecadosTimer = setInterval(conferir, 30000);
+        return;
+    }
     // Liga os toques do recadinho sempre, mesmo sem Supabase disponível
     // (o indicador funciona a qualquer momento agora; sem nuvem/canal,
     // enviarRecadoAtual() e verificarRecadosPendentes() simplesmente não
@@ -558,8 +656,9 @@ function iniciarPresenca() {
             // Já chegou na hora — não precisa aparecer de novo depois
             // como "pendente" pra este mesmo aparelho num recarregamento.
             if (payload && payload.id) {
-                recadosCache.mensagens = (recadosCache.mensagens || []).map(m => m.id === payload.id ? { ...m, entregue: true } : m);
-                if (!recadosCache.mensagens.some(m => m.id === payload.id)) recadosCache.mensagens.push({ ...payload, entregue: true });
+                recadosCache.mensagens = (recadosCache.mensagens || []).map(m => m.id === payload.id ? { ...m, entregue: true, entregueEm: m.entregueEm || new Date().toISOString() } : m);
+                if (!recadosCache.mensagens.some(m => m.id === payload.id)) recadosCache.mensagens.push({ ...payload, entregue: true, entregueEm: new Date().toISOString() });
+                marcarRecadosComo([payload], 'entregue').catch(() => {});
             }
         });
 

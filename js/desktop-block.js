@@ -51,37 +51,4 @@ function iniciarEscutaBypassDesktop() {
     });
 }
 
-function iniciarBloqueioDesktop() {
-    iniciarEscutaBypassDesktop(); // escuta sempre — tanto liberado quanto bloqueado
-    if (ehDispositivoMovel() || bypassDesktopAtivo()) return; // segue normalmente
-
-    const overlay = document.createElement('div');
-    overlay.id = 'desktopBlockOverlay';
-    overlay.innerHTML = `
-        <div class="desktop-block-card">
-            <i class="bi bi-phone text-rosegold desktop-block-icon"></i>
-            <p class="desktop-block-eyebrow">Aryah Joias</p>
-            <h1 class="desktop-block-title">Esta experiência foi criada para o celular</h1>
-            <p class="desktop-block-texto">Para preservar cada detalhe (fotos, sons e um pequeno segredo guardado no caminho), abra este link no seu smartphone.</p>
-            <div id="desktopBlockQr" class="desktop-block-qr" aria-label="QR Code para abrir no celular"></div>
-            <p class="desktop-block-hint">Aponte a câmera do seu celular para o código acima.</p>
-        </div>
-    `;
-    document.body.innerHTML = '';
-    document.body.appendChild(overlay);
-
-    // Gera o QR Code apontando para a própria URL do site, usando a
-    // biblioteca leve "qrcode-generator" (carregada via CDN no <head>).
-    try {
-        const qr = qrcode(0, 'M');
-        qr.addData(window.location.href);
-        qr.make();
-        document.getElementById('desktopBlockQr').innerHTML = qr.createSvgTag({ scalable: true });
-    } catch (e) {
-        console.error('Não foi possível gerar o QR Code:', e);
-        document.getElementById('desktopBlockQr').textContent = window.location.href;
-    }
-
-    // Interrompe qualquer outra inicialização do site.
-    throw new Error('BLOQUEIO_DESKTOP_ATIVO');
-}
+function iniciarBloqueioDesktop() { /* Acesso liberado em computadores e celulares. */ }

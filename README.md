@@ -1,8 +1,14 @@
 # Aurora Joias — Projeto do Pedido de Namoro
 
 Site interativo (disfarçado de e-commerce de joias) criado para conduzir a
-Poloni até um pedido de namoro. Feito para celular; um computador vê uma
-tela de bloqueio com QR Code apontando de volta para o celular.
+Poloni até um pedido de namoro. O site permite uso em
+celular e computador, sem o bloqueio de acesso desktop.
+
+Esta publicação mantém o GitHub Pages e a sincronização no Supabase. Inclui
+busca, favoritos, miniaturas leves, cartas mensais com layout móvel e um
+painel para baixar e conferir backups. As senhas atuais foram mantidas;
+a proteção no servidor Cloudflare e o armazenamento R2 continuam pendentes.
+Nenhum backup pessoal ou credencial privada foi incorporado aos arquivos públicos.
 
 ## Estado técnico atual
 
@@ -19,8 +25,7 @@ com ids são unidas. Exclusões sincronizáveis usam marcas de exclusão para n�
 ressuscitarem em aparelhos desatualizados.
 
 As dependências críticas Dexie, JSZip e Supabase JS estão fixadas e guardadas
-em `vendor/`. Não há etapa de build. O Node é usado apenas nos scripts de
-manutenção e na auditoria automatizada:
+em `vendor/`. Não há etapa de build. O Node executa a auditoria:
 
 ```bash
 npm test
@@ -31,9 +36,10 @@ Detalhes: `docs/ARQUITETURA-PRESERVACAO.md` e
 
 ## Como abrir
 
-Basta abrir `index.html` num navegador de celular. Para publicar no
-GitHub Pages: suba a pasta inteira para um repositório, ative o Pages
-apontando para a branch/pasta raiz, e o link do Pages já funciona.
+Para desenvolver, sirva a pasta por HTTP local. A publicação atual usa
+GitHub Pages com CNAME poloni.site. A senha é validada no navegador; esta
+publicação não acrescenta proteção no servidor. Nunca envie credenciais
+privadas ou backups pessoais ao repositório.
 
 ### Sobre a velocidade de carregamento no celular
 
@@ -392,17 +398,10 @@ tipo. Botões "Backup da Nossa História" (baixa) e "Restaurar Backup"
 (escolhe um arquivo `.zip` ou `.json` antigo) ficam na página final. Ver
 `js/export.js`.
 
-## Bloqueio de desktop
+## Acesso no computador
 
-Computadores veem uma tela com QR Code apontando para o próprio link, em
-vez do site — garante que a experiência sempre aconteça no celular. Ver
-`js/desktop-block.js`.
-
-**Testar no computador:** digite `abrirauroradesktop` em qualquer lugar da
-página (não precisa clicar em nada antes) para liberar o site nesse
-navegador — fica lembrado (localStorage), então só precisa digitar uma vez
-por computador. Digite a mesma sequência de novo para bloquear de volta
-(útil em computador compartilhado).
+Celular e computador podem abrir o site. O bloqueio desktop foi retirado,
+mantendo as senhas existentes das memórias e do painel.
 
 ## Cápsula do tempo ("carta para o futuro")
 

@@ -382,6 +382,7 @@ const POLONI_BACKUP_WORKER_URL = typeof document !== 'undefined' && document.cur
 async function gerarBackupZipBlob(opcoes = {}) {
     if (typeof JSZip === 'undefined') throw new Error('Não foi possível carregar o gerador de backup (JSZip). Verifique sua conexão.');
 
+    if (typeof recadosPrepararBackup === 'function') await recadosPrepararBackup();
     const manifest = {
         formato: 'poloni-backup',
         versao: 4,
@@ -512,7 +513,8 @@ async function verificarLembreteBackup() {
         const estagio = await obterConfiguracao('aurora_stage');
         if (estagio !== 'final') return; // só faz sentido lembrar depois que tudo já aconteceu
 
-        const intervaloMs = LEMBRETE_BACKUP_INTERVALO_DIAS * 24 * 60 * 60 * 1000;
+        const preferencias = typeof lerPreferenciasSite === 'function' ? await lerPreferenciasSite() : null;
+        const intervaloMs = (preferencias?.lembreteBackupDias || LEMBRETE_BACKUP_INTERVALO_DIAS) * 24 * 60 * 60 * 1000;
         const agora = Date.now();
 
         const ultimoBackup = parseInt(await obterConfiguracao('aurora_ultimo_backup_manual'), 10) || 0;
@@ -553,7 +555,8 @@ async function baixarBackupCompleto() {
             if (status) status.textContent = texto;
         } });
         if (status) status.textContent = `Cópia pronta (${(blob.size / 1024 / 1024).toFixed(1)} MB). Escolha onde guardar.`;
-        const resultado = await salvarOuCompartilharArquivo(blob, `backup-nossa-historia-${new Date().toISOString().slice(0, 10)}.zip`, 'application/zip');
+        const resultado = await salvarOuCompartilharArquivo(blob, `backup-nossa-historia-${new Date().toISOString().slice(0, 10)}.zip`, 'application/zip', { respeitarCancelamento: true });
+        if (resultado === 'cancelado') { if (status) status.textContent = 'Compartilhamento cancelado. A data da última cópia não foi alterada.'; return; }
         if (resultado === 'falhou') throw new Error('Não foi possível abrir o download.');
 
         // Registra quando o último backup manual foi feito — usado pelo
@@ -714,31 +717,43 @@ function mesclarChecklistVersionado(estadoLocal = {}, estadoRemoto = {}, versoes
     return resultado;
 }
 
-async function validarEPrepararBackupZip(zipDados) {
-    if (typeof JSZip === 'undefined') throw new Error('Não foi possível carregar o leitor de backup (JSZip). Verifique sua conexão.');
-    const zip = await JSZip.loadAsync(zipDados, { checkCRC32: true });
+async function validarEPrepararBackupZip(zipDados, opcoes = {}) {
+    const LeitorZip = opcoes.leitorZip || (typeof JSZip !== 'undefined' ? JSZip : null);
+    if (!LeitorZip) throw new Error('Não foi possível carregar o leitor de backup (JSZip). Verifique sua conexão.');
+    const seguro = typeof inspecionarZipSeguro === 'function' ? { inspecionarZipSeguro, lerEntradaZipSegura, POLONI_BACKUP_LIMITES } : typeof require === 'function' ? require('./backup-leitura.js') : null;
+    if (!seguro) throw new Error('Não foi possível carregar a conferência segura do backup.');
+    const info = await seguro.inspecionarZipSeguro(zipDados);
+    const zip = await LeitorZip.loadAsync(info.bytes, { checkCRC32: false });
     const manifestArquivo = zip.file('manifest.json');
     if (!manifestArquivo) throw new Error('Backup inválido: manifest.json não encontrado.');
-    const manifest = JSON.parse(await manifestArquivo.async('string'));
-    if (!manifest || !manifest.versao || !Array.isArray(manifest.medias)) throw new Error('Backup inválido: manifesto incompatível.');
+    const manifest = JSON.parse(await (await seguro.lerEntradaZipSegura(zip, info, 'manifest.json')).text());
+    if (!manifest || manifest.formato !== 'poloni-backup' || ![1, 2, 3, 4].includes(manifest.versao) || !Array.isArray(manifest.medias)) throw new Error('Backup inválido: manifesto incompatível.');
+    if (manifest.medias.length > seguro.POLONI_BACKUP_LIMITES.entradas) throw new Error('Backup acima do limite seguro de registros.');
+    if (manifest.configuracoes && (typeof manifest.configuracoes !== 'object' || Array.isArray(manifest.configuracoes) || Object.keys(manifest.configuracoes).some(key => ['__proto__', 'constructor', 'prototype'].includes(key)))) throw new Error('Backup inválido: configurações incompatíveis.');
 
     const registros = [];
+    const arquivosValidados = new Map();
+    const identidades = new Set(), lidos = new Set(['manifest.json']);
     for (const entrada of manifest.medias) {
-        if (!entrada || !entrada.id || !entrada.tipo) throw new Error('Backup inválido: mídia sem identidade persistente.');
+        if (!entrada || typeof entrada.id !== 'string' || !entrada.id || typeof entrada.tipo !== 'string' || !entrada.tipo) throw new Error('Backup inválido: mídia sem identidade persistente.');
+        if (identidades.has(entrada.id)) throw new Error('Backup inválido: duas mídias têm a mesma identidade. Nada foi importado.');
+        identidades.add(entrada.id);
         const registro = { id: entrada.id, tipo: entrada.tipo, subtipo: entrada.subtipo || undefined, criadoEm: entrada.criadoEm || Date.now(), atualizadoEm: entrada.atualizadoEm || entrada.criadoEm || Date.now(), excluidoEm: entrada.excluidoEm || undefined, otimizacao: entrada.otimizacao || undefined };
         if (entrada.arquivo) {
+            if (typeof entrada.arquivo !== 'string' || /[\\/]/.test(entrada.arquivo) || entrada.arquivo.startsWith('.')) throw new Error('Backup inválido: nome de mídia incompatível.');
             const arquivoZip = zip.file(`media/${entrada.arquivo}`);
             if (!arquivoZip) throw new Error(`Backup incompleto: mídia "${entrada.id}" ausente.`);
-            const ambienteNode = typeof process !== 'undefined' && process.versions && process.versions.node;
-            if (!ambienteNode) registro.blob = await arquivoZip.async('blob');
-            else registro.blob = new Blob([await arquivoZip.async('uint8array')], { type: entrada.mimeType || 'application/octet-stream' });
-            registro.mimeType = entrada.mimeType || registro.blob.type || null;
-            if (!registro.blob.size) throw new Error(`Backup inválido: mídia "${entrada.id}" possui zero bytes.`);
-            if (entrada.tamanho && registro.blob.size !== entrada.tamanho) throw new Error(`Backup corrompido: tamanho de "${entrada.id}" não confere.`);
-            if (entrada.sha256) {
-                const hash = await sha256BlobSeguro(registro.blob);
-                if (hash && hash !== entrada.sha256) throw new Error(`Backup corrompido: checksum de "${entrada.id}" não confere.`);
+            let validado = arquivosValidados.get(entrada.arquivo);
+            if (!validado) {
+                const blob = await seguro.lerEntradaZipSegura(zip, info, `media/${entrada.arquivo}`); lidos.add(`media/${entrada.arquivo}`);
+                validado = { tamanho: blob.size, sha256: await sha256BlobSeguro(blob), blob: opcoes.apenasValidar ? null : blob };
+                arquivosValidados.set(entrada.arquivo, validado);
             }
+            if (!opcoes.apenasValidar) registro.blob = validado.blob.slice(0, validado.tamanho, entrada.mimeType || validado.blob.type);
+            registro.mimeType = entrada.mimeType || validado.blob?.type || null;
+            if (!validado.tamanho) throw new Error(`Backup inválido: mídia "${entrada.id}" possui zero bytes.`);
+            if (entrada.tamanho && validado.tamanho !== entrada.tamanho) throw new Error(`Backup corrompido: tamanho de "${entrada.id}" não confere.`);
+            if (entrada.sha256 && validado.sha256 && validado.sha256 !== entrada.sha256) throw new Error(`Backup corrompido: checksum de "${entrada.id}" não confere.`);
         } else if (typeof entrada.texto === 'string') {
             registro.texto = entrada.texto;
             if (entrada.sha256Texto) {
@@ -748,8 +763,9 @@ async function validarEPrepararBackupZip(zipDados) {
         } else {
             throw new Error(`Backup inválido: mídia "${entrada.id}" não possui conteúdo.`);
         }
-        registros.push(registro);
+        if (!opcoes.apenasValidar) registros.push(registro);
     }
+    for (const [name, entry] of info.entries) if (!entry.directory && !lidos.has(name)) await seguro.lerEntradaZipSegura(zip, info, name, false);
     return { manifest, registros };
 }
 
@@ -823,12 +839,12 @@ async function aplicarBackupDeZip(zipDados) {
         const hashLocalOtimizacao = local.blob && remoto.blob && (remoto.otimizacao || local.otimizacao)
             ? await sha256BlobSeguro(local.blob) : null;
         const hashRemotoOtimizacao = hashLocalOtimizacao ? await sha256BlobSeguro(remoto.blob) : null;
-        if (remoto.otimizacao?.sha256Original === hashLocalOtimizacao &&
+        if ((remoto.otimizacao?.sha256Original === hashLocalOtimizacao || Array.isArray(remoto.otimizacao?.sha256Origens) && remoto.otimizacao.sha256Origens.includes(hashLocalOtimizacao)) &&
             remoto.otimizacao?.sha256Otimizado === hashRemotoOtimizacao &&
             timestampSeguro(remoto.atualizadoEm) >= timestampSeguro(local.atualizadoEm || local.criadoEm)) {
             mediasParaGravar.push(remoto); continue;
         }
-        if (local.otimizacao?.sha256Original === hashRemotoOtimizacao &&
+        if ((local.otimizacao?.sha256Original === hashRemotoOtimizacao || Array.isArray(local.otimizacao?.sha256Origens) && local.otimizacao.sha256Origens.includes(hashRemotoOtimizacao)) &&
             local.otimizacao?.sha256Otimizado === hashLocalOtimizacao &&
             timestampSeguro(local.atualizadoEm) >= timestampSeguro(remoto.atualizadoEm || remoto.criadoEm)) continue;
         const remotoEhMaisNovo = timestampSeguro(remoto.atualizadoEm || remoto.criadoEm || 0) > timestampSeguro(local.atualizadoEm || local.criadoEm || 0);

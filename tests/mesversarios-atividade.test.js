@@ -48,6 +48,12 @@ const atividade = require('../scripts/verificar-atividade-supabase.js');
     const pendente = await atividade.verificarAtividade({ permitirRpcPendente: true, esperar: async()=>{}, fetchFn: async url=>url.includes('/rpc/') ? {ok:false,status:404,json:async()=>({code:'PGRST202'})} : {ok:true,json:async()=>({revisao:1,geracaoAtual:{id:'teste'}})} });
     assert.equal(pendente.bancoConsultado,false); assert.equal(pendente.ativacaoSqlPendente,true);
     await assert.rejects(()=>atividade.verificarAtividade({ permitirRpcPendente: true, esperar: async()=>{}, fetchFn: async()=>({ok:false,status:403,json:async()=>({})}) }),/HTTP 403/);
+    const privada = await atividade.verificarAtividade({ privateOrigin: 'https://privado.invalid', privateToken: 'chave-de-teste', esperar: async()=>{}, fetchFn: async (url, opcoes) => {
+        assert.equal(url, 'https://privado.invalid/api/backup/health'); assert.equal(opcoes.headers.Authorization, 'Bearer chave-de-teste'); assert.equal(opcoes.redirect, 'error');
+        return { ok: true, json: async () => ({ ok: true, armazenamento: 'cloudflare-r2', revisao: 30 }) };
+    } });
+    assert.equal(privada.revisao, 30); assert.equal(privada.ativacaoSqlPendente, false);
+    await assert.rejects(() => atividade.verificarAtividade({ privateOrigin: 'http://privado.invalid', privateToken: 'teste' }), /inválida/);
     console.log('OK  mesversários: criação concorrente, edição, backup/restore sem duplicação, exclusão, validação e falha de escrita');
     console.log('OK  atividade Supabase: consulta RPC, validação de saúde, prazo e retentativas limitadas');
     await db.delete();

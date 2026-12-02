@@ -1,1 +1,9 @@
 node_modules/
+
+.cloudflare-dist/
+.cloudflare-dist.stage-*/
+.cloudflare-dist.previous-*/
+.wrangler/
+.dev.vars
+.dev.vars.*
+cloudflare/.dev.vars

@@ -110,7 +110,12 @@ async function testeConfiguracaoNuvem() {
 
 // Executa os testes locais (rápidos); o teste de nuvem (upload/download
 // real) fica num botão separado por depender de rede.
+let diagnosticoEmAndamento = false;
 async function executarDiagnosticoCompleto() {
+    if (diagnosticoEmAndamento) return;
+    diagnosticoEmAndamento = true;
+    const disparador = document.getElementById('btnRodarDiagnostico');
+    if (disparador) disparador.disabled = true;
     const lista = document.getElementById('diagLista');
     const resumo = document.getElementById('diagResumo');
     lista.innerHTML = '';
@@ -154,6 +159,9 @@ async function executarDiagnosticoCompleto() {
         }
     } finally {
         window.__auroraSuprimirSyncDiagnostico = false;
+        diagnosticoEmAndamento = false;
+        if (disparador) disparador.disabled = false;
+        document.dispatchEvent(new Event('poloni:diagnostico-concluido'));
     }
 
     resumo.className = todosOk ? 'diag-resumo diag-ok' : 'diag-resumo diag-erro';
@@ -1116,6 +1124,7 @@ function diagnosticoJaDesbloqueadoNestaSessao() {
 }
 
 function iniciarGateDiagnostico() {
+    if (window.POLONI_SERVIDOR) { document.getElementById('senhaDiagnosticoOverlay')?.classList.add('d-none'); return Promise.resolve(); }
     return new Promise((resolve) => {
         const overlay = document.getElementById('senhaDiagnosticoOverlay');
         const input = document.getElementById('senhaDiagnosticoInput');
@@ -1154,6 +1163,7 @@ function iniciarGateDiagnostico() {
 
 document.addEventListener('DOMContentLoaded', async () => {
     await iniciarGateDiagnostico();
+    document.dispatchEvent(new Event('poloni:painel-liberado'));
 
     if (typeof garantirDadosPermanentesDoPedido === 'function') garantirDadosPermanentesDoPedido();
     document.getElementById('btnRodarDiagnostico').addEventListener('click', executarDiagnosticoCompleto);

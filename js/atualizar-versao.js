@@ -72,9 +72,9 @@ function gerarNovaVersao() {
 }
 
 const novaVersao = gerarNovaVersao();
-// Só troca o número depois de "?v=" em arquivos .css/.js locais — não mexe
-// em links de CDN (bootstrap, google fonts etc.), que nunca têm "?v=".
-const PADRAO_VERSAO = /(\.(?:css|js)\?v=)\d+/g;
+// Inclui arquivos locais novos que ainda não tenham ?v=. Não altera CDN,
+// fragmentos, outros parâmetros nem o nome versionado de bibliotecas.
+const PADRAO_VERSAO = /((?:src|href)\s*=\s*["'])((?!https?:|\/\/|data:)[^"'?#]+\.(?:css|js))(?:\?v=\d+)?(["'])/g;
 
 let totalArquivos = 0;
 let totalTrocas = 0;
@@ -87,9 +87,9 @@ for (const nomeRelativo of ARQUIVOS_HTML) {
     }
     const original = fs.readFileSync(caminho, 'utf8');
     let trocasNesteArquivo = 0;
-    const atualizado = original.replace(PADRAO_VERSAO, (match, prefixo) => {
+    const atualizado = original.replace(PADRAO_VERSAO, (match, prefixo, arquivo, aspas) => {
         trocasNesteArquivo++;
-        return `${prefixo}${novaVersao}`;
+        return `${prefixo}${arquivo}?v=${novaVersao}${aspas}`;
     });
     if (trocasNesteArquivo > 0) {
         fs.writeFileSync(caminho, atualizado, 'utf8');

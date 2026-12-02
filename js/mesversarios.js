@@ -54,11 +54,15 @@ async function renderizarMesversarios() {
         document.getElementById('mesversarioVazio').classList.toggle('d-none', itens.length > 0);
         for (const item of itens) {
             const card = document.createElement('article'); card.className = 'mesversario-carta';
+            card.dataset.memoriaId = MESVERSARIO_PREFIXO + item.id;
             const topo = document.createElement('div'); topo.className = 'mesversario-carta-topo';
             const mes = document.createElement('span'); mes.className = 'mesversario-mes'; mes.textContent = `${item.mes} ${item.mes === 1 ? 'mês' : 'meses'} de nós`;
             const data = document.createElement('time'); data.dateTime = item.data; data.textContent = new Date(`${item.data}T12:00:00`).toLocaleDateString('pt-BR'); topo.append(mes, data);
             const titulo = document.createElement('h3'); titulo.textContent = item.titulo || 'Mais um capítulo nosso';
+            const leitura = document.createElement('details'); leitura.className = 'mesversario-leitura';
+            const resumo = document.createElement('summary'); resumo.textContent = item.texto.length > 180 ? item.texto.slice(0, 180).trim() + '… Ler carta inteira' : 'Abrir minha carta';
             const texto = document.createElement('p'); texto.className = 'mesversario-texto'; texto.textContent = item.texto;
+            leitura.append(resumo, texto);
             const acoes = document.createElement('div'); acoes.className = 'mesversario-acoes';
             const editar = document.createElement('button'); editar.type = 'button'; editar.textContent = 'Editar texto'; editar.addEventListener('click', () => abrirMesversario(item));
             const excluir = document.createElement('button'); excluir.type = 'button'; excluir.textContent = 'Excluir'; excluir.setAttribute('aria-label', `Excluir texto de ${item.mes} meses`);
@@ -71,10 +75,11 @@ async function renderizarMesversarios() {
                     if (!await salvarConfiguracao(MESVERSARIO_PREFIXO + item.id, JSON.stringify({ ...atual, excluidoEm: agora, atualizadoEm: agora }), true)) throw new Error('Não foi possível excluir agora.');
                     if (mesversarioEditando?.id === item.id) fecharMesversario(true);
                     await renderizarMesversarios(); mesversarioStatus('Texto excluído neste aparelho; a sincronização foi solicitada.');
+                    window.dispatchEvent(new Event('poloni:acervo-alterado'));
                 } catch (e) { mesversarioStatus(e.message, true); }
                 finally { mesversarioOcupado = false; excluir.disabled = false; }
             });
-            acoes.append(editar, excluir); card.append(topo, titulo, texto, acoes); lista.append(card);
+            acoes.append(editar, excluir); card.append(topo, titulo, leitura, acoes); lista.append(card);
         }
     } catch (e) { mesversarioStatus(e.message, true); }
 }
@@ -137,6 +142,7 @@ function iniciarMesversarios() {
             fecharMesversario(true);
             mesversarioStatus('Carta guardada neste aparelho. A sincronização com a nuvem foi solicitada.');
             await renderizarMesversarios();
+            window.dispatchEvent(new Event('poloni:acervo-alterado'));
         } catch (e) { guardarRascunhoMesversario(); mesversarioStatus(e.message, true); }
         finally { mesversarioOcupado = false; botao.disabled = false; document.getElementById('btnFecharMesversario').disabled = false; form.querySelectorAll('input, textarea').forEach(el => { el.disabled = false; }); }
     });

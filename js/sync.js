@@ -9,8 +9,10 @@ const SUPABASE_URL = 'https://mdiohswwximmsggmrzue.supabase.co';
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1kaW9oc3d3eGltbXNnZ21yenVlIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODMxNTYzNjgsImV4cCI6MjA5ODczMjM2OH0.maRn6Wax6uIEyVo8ETXxOGQ5Mi61B6rafl7CCC1fGcs';
 const SUPABASE_BUCKET = 'aurora-backups';
 
+function baseNuvem() { return typeof window !== 'undefined' && window.POLONI_SERVIDOR ? window.location.origin + '/api/nuvem' : SUPABASE_URL; }
+
 function syncEstaConfigurado() {
-    return Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
+    return Boolean((typeof window !== 'undefined' && window.POLONI_SERVIDOR) || (SUPABASE_URL && SUPABASE_ANON_KEY));
 }
 
 // Hora "confiável" (cabeçalho HTTP Date) para checagens que não podem
@@ -19,7 +21,7 @@ function syncEstaConfigurado() {
 async function obterHoraConfiavel() {
     if (!syncEstaConfigurado()) return new Date();
     try {
-        const cabecalhoData = await requisicaoNuvem(`${SUPABASE_URL}/storage/v1/object/${SUPABASE_BUCKET}/`, {
+        const cabecalhoData = await requisicaoNuvem(`${baseNuvem()}/storage/v1/object/${SUPABASE_BUCKET}/`, {
             method: 'HEAD',
             headers: { 'apikey': SUPABASE_ANON_KEY, 'Authorization': `Bearer ${SUPABASE_ANON_KEY}` }
         }, async resposta => resposta.headers.get('date'), 8000);
@@ -35,6 +37,7 @@ async function obterHoraConfiavel() {
 
 // Confere se a chave "parece" um JWT anon do Supabase (3 partes, começa com "eyJ").
 function validarFormatoAnonKey(chave) {
+    if (typeof window !== 'undefined' && window.POLONI_SERVIDOR) return { ok: true, motivo: 'Acesso protegido pela sessão do servidor.' };
     if (!chave) return { ok: false, motivo: 'Chave vazia.' };
     const partes = chave.trim().split('.');
     if (partes.length !== 3) return { ok: false, motivo: 'Não parece um JWT válido (deveria ter 3 partes separadas por ponto).' };
@@ -59,12 +62,29 @@ const AVISO_QUOTA_TOTAL_BYTES = 900 * 1024 * 1024; // aviso perto do 1GB de quot
 
 const POLONI_RETENCAO_GERACOES = 5;
 
+function verificarSessaoNuvem(resposta) {
+    if (typeof window !== 'undefined' && window.POLONI_SERVIDOR && resposta.status === 401) {
+        window.__poloniSessaoExpirada = true;
+        window.dispatchEvent(new Event('poloni:sessao-expirada'));
+        throw new Error('Sua sessão terminou. Entre novamente para enviar as alterações guardadas neste aparelho.');
+    }
+    return resposta;
+}
+async function conferirLimiteNuvem(resposta) {
+    if (window.POLONI_SERVIDOR && !resposta.ok) {
+        const dados = await resposta.clone().json().catch(() => null);
+        if (dados?.code?.startsWith('quota_')) throw Object.assign(new Error(dados.error || 'Limite de segurança do armazenamento atingido. As alterações continuam neste aparelho.'), { limiteSeguranca: true });
+    }
+    return resposta;
+}
+
 // Inclui a leitura do corpo no prazo, não apenas a chegada dos cabeçalhos.
 async function requisicaoNuvem(url, opcoes, consumir, prazo = 30000) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), prazo);
     try {
-        const resposta = await fetch(url, { ...opcoes, signal: controller.signal });
+        const resposta = verificarSessaoNuvem(await fetch(url, { ...opcoes, signal: controller.signal }));
+        await conferirLimiteNuvem(resposta);
         return await consumir(resposta);
     } catch (erro) {
         if (controller.signal.aborted) throw new Error('A conexão com a nuvem demorou demais. O envio continua pendente neste aparelho.');
@@ -122,11 +142,11 @@ function caminhoParteZip(codigo, indice, totalPartes) {
 }
 
 function caminhoPublico(objeto) {
-    return `${SUPABASE_URL}/storage/v1/object/public/${SUPABASE_BUCKET}/${objeto}`;
+    return `${baseNuvem()}/storage/v1/object/public/${SUPABASE_BUCKET}/${objeto}`;
 }
 
 function caminhoEscrita(objeto) {
-    return `${SUPABASE_URL}/storage/v1/object/${SUPABASE_BUCKET}/${objeto}`;
+    return `${baseNuvem()}/storage/v1/object/${SUPABASE_BUCKET}/${objeto}`;
 }
 
 async function enviarObjetoNuvem(objeto, corpo, contentType, upsert = false) {
@@ -311,11 +331,13 @@ async function buscarMetaDaNuvem(codigo) {
     // NAVEGADOR — não evita o cache do CDN na frente do bucket. Sem isso, um
     // aparelho podia continuar recebendo uma resposta antiga (inclusive um
     // 404 já superado) por um tempo depois de algo mudar de verdade.
-    const url = `${SUPABASE_URL}/storage/v1/object/public/${SUPABASE_BUCKET}/${codigo}-meta.json?t=${Date.now()}`;
+    const url = `${baseNuvem()}/storage/v1/object/public/${SUPABASE_BUCKET}/${codigo}-meta.json?t=${Date.now()}`;
     return requisicaoNuvem(url, { cache: 'no-store' }, async resposta => {
         if (resposta.status === 404) return null;
         if (!resposta.ok) throw new Error(`Falha ao consultar a nuvem (${resposta.status})`);
-        return resposta.json();
+        const meta = await resposta.json();
+        if (typeof window !== 'undefined' && window.POLONI_SERVIDOR) window.__poloniCopiaPermanente = resposta.headers.get('X-Poloni-Origem') === 'permanente';
+        return meta;
     });
 }
 
@@ -353,7 +375,7 @@ async function buscarBackupZipDaNuvem(codigo, totalPartes, meta = null) {
     const partes = Math.max(1, totalPartes || 1);
 
     if (partes === 1) {
-        const url = `${SUPABASE_URL}/storage/v1/object/public/${SUPABASE_BUCKET}/${codigo}.zip?t=${Date.now()}`; // ver nota sobre cache do CDN em buscarMetaDaNuvem
+        const url = `${baseNuvem()}/storage/v1/object/public/${SUPABASE_BUCKET}/${codigo}.zip?t=${Date.now()}`; // ver nota sobre cache do CDN em buscarMetaDaNuvem
         const resposta = await fetch(url, { cache: 'no-store' });
         if (resposta.status === 404) return null;
         if (!resposta.ok) throw new Error(`Falha ao consultar a nuvem (${resposta.status})`);
@@ -362,7 +384,7 @@ async function buscarBackupZipDaNuvem(codigo, totalPartes, meta = null) {
 
     const buffers = [];
     for (let i = 0; i < partes; i++) {
-        const url = `${SUPABASE_URL}/storage/v1/object/public/${SUPABASE_BUCKET}/${codigo}.zip.parte${i}?t=${Date.now()}`;
+        const url = `${baseNuvem()}/storage/v1/object/public/${SUPABASE_BUCKET}/${codigo}.zip.parte${i}?t=${Date.now()}`;
         const resposta = await fetch(url, { cache: 'no-store' });
         if (resposta.status === 404) return null; // uma parte sumiu — não aplica um backup incompleto
         if (!resposta.ok) throw new Error(`Falha ao baixar parte ${i + 1} de ${partes} da nuvem (${resposta.status})`);
@@ -505,7 +527,7 @@ async function liberarLockPublicacao(lock) {
         if (!atual || atual.token !== lock.token) return;
         await requisicaoNuvem(caminhoEscrita(lock.objeto), {
             method: 'DELETE',
-            headers: { 'apikey': SUPABASE_ANON_KEY, 'Authorization': `Bearer ${SUPABASE_ANON_KEY}` }
+            headers: { 'apikey': SUPABASE_ANON_KEY, 'Authorization': `Bearer ${SUPABASE_ANON_KEY}`, ...(window.POLONI_SERVIDOR ? { 'X-Poloni-Lock': lock.token } : {}) }
         }, async resposta => { if (!resposta.ok) throw new Error(`Falha ao liberar lock remoto (${resposta.status}).`); });
     } catch (erro) {
         await registrarDiagnosticoSeguro('sync.liberar_lock', erro);
@@ -541,6 +563,9 @@ async function executarPublicacaoComLock() {
 // uma nova chamada só marca "pendente" e é reprocessada ao terminar (evita
 // dois envios em paralelo sobrescreverem um ao outro fora de ordem).
 async function publicarComIndicadorVisivel() {
+    // Uma confirmação manual assume também o envio agrupado já agendado.
+    // Sem cancelar esse timer, o mesmo conteúdo podia gerar outra revisão.
+    if (__auroraTimeoutEnvioNuvem) { clearTimeout(__auroraTimeoutEnvioNuvem); __auroraTimeoutEnvioNuvem = null; }
     if (__auroraPublicacaoEmAndamento) {
         __auroraPublicacaoPendente = true;
         return __auroraPublicacaoPromessa;
@@ -590,7 +615,7 @@ function tratarFalhaEnvioAutomatico(err) {
     atualizarEstadoSincronizacao('pendente');
     console.error('Falha no envio automático para a nuvem:', err);
     window.__auroraSyncDirtyMemoria = true;
-    const mensagemEspecifica = (err && err.message && err.message.includes('espaço TOTAL')) ? err.message : null;
+    const mensagemEspecifica = (err && err.message && (err.limiteSeguranca || err.message.includes('espaço TOTAL'))) ? err.message : null;
     const mensagem = mensagemEspecifica || 'Ainda não foi possível confirmar na nuvem. Os dados continuam seguros neste aparelho e uma nova tentativa será feita automaticamente.';
     mostrarAvisoPersistente(mensagem);
 
@@ -600,7 +625,7 @@ function tratarFalhaEnvioAutomatico(err) {
         statusEl.className = 'save-status err';
     }
 
-    if (__auroraRetryTimeout || __auroraFalhasConsecutivas >= POLONI_RETRY_ATRASOS_MS.length) return;
+    if (err?.limiteSeguranca || window.__poloniSessaoExpirada || __auroraRetryTimeout || __auroraFalhasConsecutivas >= POLONI_RETRY_ATRASOS_MS.length) return;
     const atraso = POLONI_RETRY_ATRASOS_MS[__auroraFalhasConsecutivas++];
     __auroraRetryTimeout = setTimeout(() => {
         __auroraRetryTimeout = null;
@@ -748,7 +773,10 @@ async function sincronizarNaAbertura() {
 
 let __poloniEstadoSync = 'local';
 function atualizarEstadoSincronizacao(estado, detalhe) {
+    if (window.__poloniSessaoExpirada) { estado = 'sessao'; detalhe = 'Sua sessão terminou. Entre novamente para continuar o salvamento.'; }
+    else if (estado === 'confirmado' && window.__poloniCopiaPermanente) detalhe = 'Cópia permanente de recuperação carregada. Novas alterações serão salvas na nuvem.';
     __poloniEstadoSync = estado;
+    window.dispatchEvent(new CustomEvent('poloni:estado-sync', { detail: { estado, detalhe } }));
     const textos = {
         local: 'Dados neste aparelho. Nuvem ainda não conferida.',
         pendente: 'Salvo neste aparelho. Aguardando envio.',
@@ -767,8 +795,33 @@ function atualizarEstadoSincronizacao(estado, detalhe) {
 document.addEventListener('DOMContentLoaded', () => {
     for (const botao of document.querySelectorAll?.('[data-poloni-sync-retry]') || []) {
         botao.addEventListener('click', async () => {
-            if (navigator.onLine === false) { atualizarEstadoSincronizacao('local', 'Sem internet. As alterações continuam neste aparelho.'); return; }
-            await consultarAtualizacoesEmSegundoPlano(true);
+            if (botao.disabled) return;
+            if (navigator.onLine === false) {
+                atualizarEstadoSincronizacao('local', 'Sem internet. As alterações continuam neste aparelho.');
+                return;
+            }
+
+            botao.disabled = true;
+            botao.setAttribute('aria-busy', 'true');
+            const textoOriginal = botao.textContent;
+            botao.textContent = 'Conferindo...';
+            atualizarEstadoSincronizacao('local', 'Conferindo novidades na nuvem...');
+            try {
+                // Se um envio já estiver em andamento, aguarda a mesma fila em
+                // vez de iniciar outra publicação ou aparentar que o clique
+                // não fez nada.
+                if (__auroraPublicacaoEmAndamento && __auroraPublicacaoPromessa) {
+                    await __auroraPublicacaoPromessa;
+                }
+                await consultarAtualizacoesEmSegundoPlano(true);
+                if (__poloniEstadoSync === 'local') {
+                    atualizarEstadoSincronizacao('local', 'Conferência concluída — nenhuma novidade encontrada.');
+                }
+            } finally {
+                botao.removeAttribute('aria-busy');
+                botao.textContent = textoOriginal || 'Conferir agora';
+                botao.disabled = __poloniEstadoSync === 'enviando';
+            }
         });
     }
     atualizarEstadoSincronizacao(__poloniEstadoSync);
@@ -904,10 +957,10 @@ async function testarConexaoNuvem() {
         return { ok: false, etapa: 'formato_da_chave', motivo: formato.motivo };
     }
 
-    const codigoTeste = `diagnostico_${Date.now()}`;
+    const codigoTeste = `${EXPERIENCE_ID}-diagnostico_${Date.now()}`;
     const conteudoTeste = { teste: true, ts: new Date().toISOString() };
-    const caminho = `${SUPABASE_URL}/storage/v1/object/${SUPABASE_BUCKET}/${codigoTeste}.json`;
-    const caminhoPublico = `${SUPABASE_URL}/storage/v1/object/public/${SUPABASE_BUCKET}/${codigoTeste}.json`;
+    const caminho = `${baseNuvem()}/storage/v1/object/${SUPABASE_BUCKET}/${codigoTeste}.json`;
+    const caminhoPublico = `${baseNuvem()}/storage/v1/object/public/${SUPABASE_BUCKET}/${codigoTeste}.json`;
 
     // 1) Upload
     let respostaUpload;
@@ -967,11 +1020,11 @@ async function testarUploadMediaReal() {
         return { ok: false, motivo: 'Sincronização não configurada em js/sync.js.' };
     }
 
-    const idTeste = `diagnostico_zip_${Date.now()}`;
+    const idTeste = `${EXPERIENCE_ID}-diagnostico_zip_${Date.now()}`;
     const tamanhoBytes = 5 * 1024 * 1024; // mesmo tamanho máximo de uma parte real do backup
     const blobTeste = criarBlobDeTeste(tamanhoBytes);
-    const caminho = `${SUPABASE_URL}/storage/v1/object/${SUPABASE_BUCKET}/${idTeste}.zip`;
-    const caminhoPublico = `${SUPABASE_URL}/storage/v1/object/public/${SUPABASE_BUCKET}/${idTeste}.zip`;
+    const caminho = `${baseNuvem()}/storage/v1/object/${SUPABASE_BUCKET}/${idTeste}.zip`;
+    const caminhoPublico = `${baseNuvem()}/storage/v1/object/public/${SUPABASE_BUCKET}/${idTeste}.zip`;
     const inicio = performance.now();
 
     // 1) Upload binário (mesmo formato usado por publicarBackupNaNuvem).

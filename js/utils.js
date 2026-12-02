@@ -1347,7 +1347,7 @@ async function carregarFonteDeImagem(arquivo) {
 // mensagem de sucesso. Tenta primeiro navigator.share (confiável no
 // iPhone), cai para o link de download tradicional, e por fim abre numa
 // aba nova como último recurso.
-async function salvarOuCompartilharArquivo(blob, nomeArquivo, mimeType) {
+async function salvarOuCompartilharArquivo(blob, nomeArquivo, mimeType, opcoes = {}) {
     try {
         const arquivo = new File([blob], nomeArquivo, { type: mimeType });
         if (navigator.canShare && navigator.canShare({ files: [arquivo] })) {
@@ -1355,6 +1355,7 @@ async function salvarOuCompartilharArquivo(blob, nomeArquivo, mimeType) {
             return 'compartilhado';
         }
     } catch (e) {
+        if (opcoes.respeitarCancelamento && e.name === 'AbortError') return 'cancelado';
         // Pessoa cancelou a folha de compartilhamento, ou o navegador recusou —
         // não é erro de verdade, só cai pro próximo jeito abaixo.
     }
